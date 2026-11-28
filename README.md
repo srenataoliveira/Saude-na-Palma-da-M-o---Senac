@@ -223,11 +223,31 @@ O endpoint administrativo `POST /admin/senha-temporaria` recebe o e-mail de paci
 └── .env.example           # Modelo de configuração sem segredos
 ```
 
-O backend usa Sequelize para modelos relacionais e também `pg` para consultas SQL diretas em partes do fluxo de triagem.
+### Por que a pré-triagem usa SQL puro
+
+O model `models/Triagem.js` consulta o banco pelo pool do `pg`, e não pelo
+Sequelize. O fluxo de pré-triagem precisa de JOINs entre `categorias_sintomas`,
+`perguntas_categoria`, `historico_triagem_paciente` e `respostas_questionario`
+— no ORM, o mesmo resultado exigiria várias idas ao banco (N+1), justamente no
+caminho mais executado do aplicativo.
+
+O restante do domínio (paciente, profissional, clínica, especialidade,
+disponibilidade e agendamento) usa Sequelize normalmente, com validações e
+associações declaradas nos models. A escolha do SQL puro foi pontual, não uma
+convenção geral.
 
 ## Testes
 
-O `package.json` ainda não configura uma suíte automatizada (`npm test` é apenas um placeholder). Para verificações rápidas de sintaxe:
+```bash
+npm test
+```
+
+Roda a suíte nativa do Node (`node --test`) sobre a pasta `tests/`. Cobre a
+montagem dos prompts, a normalização da conversa antes de enviar ao provedor de
+IA (o Gemini recusa conversa que termina em fala da assistente) e a presença da
+disponibilidade dos médicos no prompt.
+
+Verificações rápidas de sintaxe:
 
 ```bash
 node --check app.js
