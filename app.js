@@ -19,7 +19,14 @@ const faltando = obrigatorias.filter((nome) => !process.env[nome]);
 
 if (faltando.length > 0) {
   console.error(`Variáveis ausentes no .env: ${faltando.join(', ')}`);
-  process.exit(1);
+
+  // Quem importou o app (script de teste) recebe o erro em vez de o processo
+  // morrer calado. Rodando com "npm start" continua saindo, como antes.
+  if (require.main === module) {
+    process.exit(1);
+  }
+
+  throw new Error(`Variaveis ausentes no .env: ${faltando.join(', ')}`);
 }
 
 if (process.env.JWT_SECRET.length < 32) {
@@ -89,6 +96,10 @@ process.on('unhandledRejection', (motivo) => {
 
 const PORT = process.env.PORT || 3000;
 
-app.listen(PORT, () => {
+const servidor = app.listen(PORT, () => {
   console.log(`Servidor rodando na porta ${PORT}`);
 });
+
+// Exportado para os scripts de teste poderem subir o servidor na memória,
+// numa porta separada, e desligar no fim. Em uso normal nada muda.
+module.exports = { app, servidor };

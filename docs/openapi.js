@@ -526,6 +526,88 @@ module.exports = {
         responses: { 204: respostas.semConteudo, 400: respostaErro('Identificador inválido.', 'Identificador inválido'), 403: respostas.erro403, 404: respostaErro('Disponibilidade não encontrada.', 'Disponibilidade não encontrada') }
       })
     },
+    '/triagem/entrevista': {
+      post: {
+        summary: 'Fecha o questionário a partir da conversa',
+        description:
+          'Traduz a conversa do chatbot nas respostas das perguntas de pré-triagem ' +
+          'que existirem no banco e grava a triagem. Só grava a resposta quando a ' +
+          'conversa der base para ela; perguntas sem base ficam em aberto e voltam ' +
+          'em cobertura.pendentes. Não recomenda especialidade: para isso, use ' +
+          '/triagem/analisar em seguida.',
+        tags: ['Triagem'],
+        security: [{ bearerAuth: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['historico'],
+                properties: {
+                  historico: {
+                    type: 'array',
+                    minItems: 1,
+                    maxItems: 20,
+                    items: {
+                      type: 'object',
+                      required: ['papel', 'texto'],
+                      properties: {
+                        papel: { type: 'string', enum: ['paciente', 'assistente'] },
+                        texto: { type: 'string', maxLength: 600 }
+                      }
+                    }
+                  },
+                  id_categorias: {
+                    type: 'array',
+                    maxItems: 3,
+                    description:
+                      'Opcional. Se omitido, a IA escolhe de 1 a 3 grupos entre os ativos.',
+                    items: { type: 'string', format: 'uuid' }
+                  }
+                }
+              }
+            }
+          }
+        },
+        responses: {
+          201: {
+            description: 'Pré-triagem registrada a partir da conversa',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    message: { type: 'string' },
+                    triagem: { type: 'object' },
+                    categorias: { type: 'array', items: { type: 'object' } },
+                    respostas: { type: 'array', items: { type: 'object' } },
+                    cobertura: {
+                      type: 'object',
+                      properties: {
+                        respondidas: { type: 'integer' },
+                        total: { type: 'integer' },
+                        pendentes: { type: 'array', items: { type: 'object' } }
+                      }
+                    },
+                    intensidade: { type: 'integer', nullable: true },
+                    duracao_dias: { type: 'integer', nullable: true },
+                    urgente: { type: 'boolean' },
+                    aviso: { type: 'string' }
+                  }
+                }
+              }
+            }
+          },
+          400: { description: 'Histórico inválido ou vazio' },
+          401: { description: 'Token não informado ou inválido' },
+          422: { description: 'Não foi possível identificar um grupo de sintomas' },
+          429: { description: 'Muitas chamadas de IA em pouco tempo' },
+          503: { description: 'A IA não respondeu; use o formulário' }
+        }
+      }
+    },
+
     '/triagem/analisar': {
       post: operacao({
         resumo: 'Analisar sintomas com IA e recomendar especialidade',

@@ -10,9 +10,32 @@ const Especialidade = require('../models/Especialidade');
 const Triagem = require('../models/Triagem');
 const { UUID_REGEX } = require('../utils/validacao');
 const { classificarTriagem } = require('../services/classificacaoTriagem');
-const { analisarSintomas } = require('../services/iaService');
+const {
+  analisarSintomas,
+  conversar,
+  entrevistarTriagem
+} = require('../services/iaService');
 
 const LIMITE_DESCRICAO = 500;
+
+// Quantos grupos de sintomas a pessoa pode marcar de uma vez. Três cobre os
+// casos reais ("dor de cabeça e febre", "tosse e dor de garganta") sem
+// transformar a tela num formulário de marcar tudo.
+const LIMITE_CATEGORIAS = 3;
+
+// Aceita tanto o formato novo (lista) quanto o antigo (categoria única) e
+// devolve sempre uma lista de UUIDs válidos, sem repetição.
+function normalizarIdsCategorias(corpo) {
+  const bruto = corpo.id_categorias ?? corpo.id_categoria;
+
+  const lista = Array.isArray(bruto) ? bruto : [bruto];
+
+  const validos = lista.filter(
+    (id) => typeof id === 'string' && UUID_REGEX.test(id)
+  );
+
+  return [...new Set(validos)];
+}
 
 // Mapeia a orientação de segurança (TELECONSULTA / PRESENCIAL / POSSIVEL_URGENCIA)
 // para a especialidade mais provável. Usado SÓ quando a IA não respondeu.
@@ -57,7 +80,11 @@ function validarInteiros(corpo) {
 }
 
 // Modo seguro: usa a classificação por regras que JÁ EXISTE no projeto.
-function recomendacaoPorRegras(categoria, perguntas, respostas, especialidades) {
+// Recebe a lista de categorias marcadas. Usa a primeira que tiver uma
+// especialidade correspondente no mapa de segurança.
+function recomendacaoPorRegras(categorias, perguntas, respostas, especialidades) {
+  const lista = Array.isArray(categorias) ? categorias : [categorias];
+  const categoria = lista[0];
   let classificacao = null;
 
   try {
@@ -68,12 +95,23 @@ function recomendacaoPorRegras(categoria, perguntas, respostas, especialidades) 
     console.warn('Classificação por regras indisponível:', erro.message);
   }
 
-  const nomeSugerido = ESPECIALIDADE_POR_CATEGORIA[categoria?.nome_categoria];
-  const alvo = normalizarNome(nomeSugerido);
+  // Procura a primeira categoria marcada que tenha especialidade mapeada.
+  let encontrada = null;
 
-  const encontrada = (especialidades || []).find(
-    (e) => normalizarNome(e.nome) === alvo
-  );
+  for (const cat of lista) {
+    const nomeSugerido = ESPECIALIDADE_POR_CATEGORIA[cat?.nome_categoria];
+    if (!nomeSugerido) continue;
+
+    const alvo = normalizarNome(nomeSugerido);
+    const achada = (especialidades || []).find(
+      (e) => normalizarNome(e.nome) === alvo
+    );
+
+    if (achada) {
+      encontrada = achada;
+      break;
+    }
+  }
 
   return {
     classificacao,
@@ -96,13 +134,28 @@ async function analisar(req, res) {
     }
 
     const corpo = req.body || {};
-    const { id_categoria: idCategoria, respostas, descricao } = corpo;
+    const { respostas, descricao } = corpo;
     const intensidade = corpo.intensidade ?? null;
     const duracaoDias = corpo.duracao_dias ?? null;
 
-    if (typeof idCategoria !== 'string' || !UUID_REGEX.test(idCategoria)) {
-      return res.status(400).json({ error: 'Informe uma categoria válida.' });
+    // A pessoa pode marcar mais de um grupo de sintomas. Aceitamos:
+    //   id_categorias: ["uuid", "uuid"]   (formato novo, múltipla escolha)
+    //   id_categoria:  "uuid"             (formato antigo, uma só)
+    const idsCategorias = normalizarIdsCategorias(corpo);
+
+    if (idsCategorias.length === 0) {
+      return res.status(400).json({ error: 'Informe pelo menos uma categoria válida.' });
     }
+
+    if (idsCategorias.length > LIMITE_CATEGORIAS) {
+      return res.status(400).json({
+        error: `Selecione no máximo ${LIMITE_CATEGORIAS} grupos de sintomas.`
+      });
+    }
+
+    // Mantido para o restante do código (gravação usa a primeira; o histórico
+    // tem uma coluna só de categoria).
+    const idCategoria = idsCategorias[0];
 
     if (!Array.isArray(respostas) || respostas.length === 0) {
       return res.status(400).json({ error: 'Informe pelo menos uma resposta.' });
@@ -123,13 +176,24 @@ async function analisar(req, res) {
       return res.status(400).json({ error: erroInteiros });
     }
 
-    const categoria = await Triagem.getCategoriaPorId(idCategoria);
+    // Carrega TODAS as categorias marcadas, com suas perguntas.
+    const categorias = [];
 
-    if (!categoria) {
-      return res.status(404).json({ error: 'Categoria de triagem não encontrada.' });
+    for (const id of idsCategorias) {
+      const encontrada = await Triagem.getCategoriaPorId(id);
+
+      if (!encontrada) {
+        return res.status(404).json({ error: 'Categoria de triagem não encontrada.' });
+      }
+
+      const perguntasDaCategoria = await Triagem.getPerguntasPorCategoria(id);
+      categorias.push({ ...encontrada, perguntas: perguntasDaCategoria });
     }
 
-    const perguntas = await Triagem.getPerguntasPorCategoria(idCategoria);
+    const categoria = categorias[0];
+
+    // Perguntas e respostas de todos os grupos marcados, numa lista só.
+    const perguntas = categorias.flatMap((c) => c.perguntas);
     const idsPerguntas = new Set(perguntas.map((p) => p.id));
 
     for (const resposta of respostas) {
@@ -139,7 +203,7 @@ async function analisar(req, res) {
 
       if (!idsPerguntas.has(resposta.id_pergunta)) {
         return res.status(400).json({
-          error: 'Há perguntas que não pertencem à categoria selecionada.'
+          error: 'Há perguntas que não pertencem às categorias selecionadas.'
         });
       }
     }
@@ -148,7 +212,7 @@ async function analisar(req, res) {
 
     // 1ª tentativa: IA. Se voltar null, cai para as regras.
     let resultado = await analisarSintomas({
-      categoria: categoria.nome_categoria,
+      categorias: categorias.map((c) => c.nome_categoria),
       perguntas,
       respostas,
       especialidades,
@@ -158,7 +222,7 @@ async function analisar(req, res) {
     });
 
     if (!resultado || resultado.especialidades.length === 0) {
-      resultado = recomendacaoPorRegras(categoria, perguntas, respostas, especialidades);
+      resultado = recomendacaoPorRegras(categorias, perguntas, respostas, especialidades);
     }
 
     // Persiste a triagem junto com a recomendação.
@@ -203,4 +267,269 @@ async function analisar(req, res) {
   }
 }
 
-module.exports = { analisar };
+// POST /triagem/conversar
+//
+// Um turno da conversa com a assistente virtual. Recebe o histórico e devolve
+// a próxima pergunta. Não grava nada no banco: a gravação acontece quando a
+// pessoa conclui, em POST /triagem/analisar.
+const LIMITE_MENSAGEM = 600;
+const LIMITE_TURNOS = 20;
+
+// POST /triagem/entrevista
+//
+// Fecha o questionário a partir da conversa. É a ponte que faltava: o chat
+// conversa, esta rota traduz a conversa nas respostas das perguntas que
+// existem no banco e grava a triagem. A recomendação de especialidade continua
+// sendo feita depois por /triagem/analisar.
+//
+// Regra de ouro: só entra resposta que a conversa deu base. O serviço descarta
+// pergunta sem base e pergunta que não existe.
+async function fecharTriagemDoChat(req, res) {
+  try {
+    const idPaciente = req.usuario?.id;
+
+    if (!UUID_REGEX.test(idPaciente || '')) {
+      return res.status(401).json({ error: 'Usuário não autenticado corretamente.' });
+    }
+
+    const corpo = req.body || {};
+    const { historico } = corpo;
+
+    if (!Array.isArray(historico) || historico.length === 0) {
+      return res.status(400).json({ error: 'Envie ao menos uma mensagem.' });
+    }
+
+    if (historico.length > LIMITE_TURNOS) {
+      return res.status(400).json({
+        error: `A conversa passou do limite de ${LIMITE_TURNOS} mensagens.`
+      });
+    }
+
+    const historicoLimpo = [];
+
+    for (const mensagem of historico) {
+      if (!mensagem || typeof mensagem.texto !== 'string') {
+        return res.status(400).json({ error: 'Mensagem inválida no histórico.' });
+      }
+
+      const texto = mensagem.texto.trim();
+
+      if (!texto) {
+        return res.status(400).json({ error: 'Não envie mensagem vazia.' });
+      }
+
+      if (texto.length > LIMITE_MENSAGEM) {
+        return res.status(400).json({
+          error: `Cada mensagem deve ter até ${LIMITE_MENSAGEM} caracteres.`
+        });
+      }
+
+      historicoLimpo.push({
+        papel: mensagem.papel === 'assistente' ? 'assistente' : 'paciente',
+        texto
+      });
+    }
+
+    // A descrição é o que fica gravado: só as falas do paciente.
+    const descricao = historicoLimpo
+      .filter((m) => m.papel === 'paciente')
+      .map((m) => m.texto)
+      .join(' ')
+      .slice(0, LIMITE_DESCRICAO);
+
+    // Todas as categorias ativas (a IA escolhe 1 a 3) ou só as marcadas.
+    const idsMarcados = normalizarIdsCategorias(corpo);
+
+    const todasCategorias = await Triagem.getCategorias();
+    const categorias = idsMarcados.length > 0
+      ? todasCategorias.filter((c) => idsMarcados.includes(c.id))
+      : todasCategorias;
+
+    if (categorias.length === 0) {
+      return res.status(400).json({ error: 'Nenhum grupo de sintomas disponível.' });
+    }
+
+    const perguntas = await Triagem.getPerguntasDeVariasCategorias(
+      categorias.map((c) => c.id)
+    );
+
+    if (perguntas.length === 0) {
+      return res.status(400).json({
+        error: 'Não há perguntas cadastradas para os grupos de sintomas.'
+      });
+    }
+
+    const resultado = await entrevistarTriagem({
+      historico: historicoLimpo,
+      categorias,
+      perguntas
+    });
+
+    if (!resultado) {
+      return res.status(503).json({
+        error: 'Não foi possível montar a triagem a partir da conversa agora. Use o formulário.'
+      });
+    }
+
+    if (resultado.categorias.length === 0) {
+      return res.status(422).json({
+        error: 'Não consegui identificar um grupo de sintomas na conversa.',
+        detalhe: 'Escolha os grupos manualmente e tente de novo.'
+      });
+    }
+
+    const idCategoria = resultado.categorias[0].id;
+
+    const perguntasPorId = new Map(perguntas.map((p) => [String(p.id), p]));
+
+    const respostasParaGravar = resultado.respostas
+      .filter((r) => perguntasPorId.has(String(r.id_pergunta)))
+      .map((r) => ({
+        id_pergunta: r.id_pergunta,
+        resposta_bool: r.resposta_bool,
+        resposta_texto: r.resposta_texto
+      }));
+
+    let triagem = null;
+
+    try {
+      triagem = await Triagem.salvarTriagem(
+        idPaciente,
+        idCategoria,
+        'Pre_triagem_registrada',
+        respostasParaGravar,
+        {
+          intensidade: resultado.intensidade,
+          duracaoDias: resultado.duracaoDias,
+          descricao,
+          especialidadesRecomendadas: null
+        }
+      );
+    } catch (erro) {
+      console.error('Erro ao gravar triagem da conversa:', erro.message);
+
+      // Sem as colunas da IA o INSERT falha. A pré-triagem não pode quebrar
+      // por causa disso: avisa que precisa da migration.
+      if (erro.code === '42703') {
+        return res.status(500).json({
+          error: 'O banco ainda não tem as colunas da pré-triagem inteligente. Rode o seed 005.'
+        });
+      }
+
+      return res.status(500).json({ error: 'Não foi possível registrar a pré-triagem.' });
+    }
+
+    // O que ficou em aberto, para a tela poder perguntar.
+    const respondidas = new Set(respostasParaGravar.map((r) => String(r.id_pergunta)));
+
+    const pendentes = perguntas
+      .filter((p) => resultado.categorias.some((c) => c.id === p.id_categoria))
+      .filter((p) => !respondidas.has(String(p.id)))
+      .map((p) => ({
+        id_pergunta: p.id,
+        texto_pergunta: p.texto_pergunta,
+        tipo_resposta: p.tipo_resposta,
+        id_categoria: p.id_categoria
+      }));
+
+    return res.status(201).json({
+      message: 'Pré-triagem registrada a partir da conversa.',
+      triagem,
+      categorias: resultado.categorias.map((c) => ({
+        id: c.id,
+        nome_categoria: c.nome_categoria
+      })),
+      respostas: resultado.respostas,
+      cobertura: {
+        respondidas: respostasParaGravar.length,
+        total: resultado.respostas.length + pendentes.length,
+        pendentes
+      },
+      intensidade: resultado.intensidade,
+      duracao_dias: resultado.duracaoDias,
+      urgente: resultado.urgente,
+      aviso:
+        'Este registro não é um diagnóstico nem substitui uma avaliação profissional.'
+    });
+  } catch (erro) {
+    console.error('Erro na entrevista de triagem:', erro.message);
+    return res.status(500).json({ error: 'Erro ao montar a triagem a partir da conversa.' });
+  }
+}
+
+async function conversarTriagem(req, res) {
+  try {
+    const idPaciente = req.usuario?.id;
+
+    if (!UUID_REGEX.test(idPaciente || '')) {
+      return res.status(401).json({ error: 'Usuário não autenticado corretamente.' });
+    }
+
+    const corpo = req.body || {};
+    const { historico, id_categorias: idCategoriasBrutas } = corpo;
+
+    if (!Array.isArray(historico) || historico.length === 0) {
+      return res.status(400).json({ error: 'Envie ao menos uma mensagem.' });
+    }
+
+    if (historico.length > LIMITE_TURNOS) {
+      return res.status(400).json({
+        error: `A conversa passou do limite de ${LIMITE_TURNOS} mensagens.`
+      });
+    }
+
+    const historicoLimpo = [];
+
+    for (const mensagem of historico) {
+      if (!mensagem || typeof mensagem.texto !== 'string') {
+        return res.status(400).json({ error: 'Mensagem inválida no histórico.' });
+      }
+
+      const texto = mensagem.texto.trim();
+
+      if (!texto) {
+        return res.status(400).json({ error: 'Não envie mensagem vazia.' });
+      }
+
+      if (texto.length > LIMITE_MENSAGEM) {
+        return res.status(400).json({
+          error: `Cada mensagem deve ter até ${LIMITE_MENSAGEM} caracteres.`
+        });
+      }
+
+      historicoLimpo.push({
+        papel: mensagem.papel === 'assistente' ? 'assistente' : 'paciente',
+        texto
+      });
+    }
+
+    // Nomes dos grupos marcados (opcional) entram no contexto da conversa.
+    const idsCategorias = normalizarIdsCategorias(corpo);
+    const categorias = [];
+
+    for (const id of idsCategorias.slice(0, LIMITE_CATEGORIAS)) {
+      const encontrada = await Triagem.getCategoriaPorId(id);
+      if (encontrada) categorias.push(encontrada.nome_categoria);
+    }
+
+    const resposta = await conversar({ historico: historicoLimpo, categorias });
+
+    if (!resposta) {
+      return res.status(503).json({
+        error: 'A assistente virtual está indisponível agora. Use o formulário de pré-triagem.'
+      });
+    }
+
+    return res.status(200).json({
+      mensagem: resposta.mensagem,
+      pronto: resposta.pronto,
+      urgente: resposta.urgente,
+      modelo: resposta.modelo
+    });
+  } catch (erro) {
+    console.error('Erro no chatbot:', erro.message);
+    return res.status(500).json({ error: 'Erro ao conversar com a assistente.' });
+  }
+}
+
+module.exports = { analisar, conversarTriagem, fecharTriagemDoChat };

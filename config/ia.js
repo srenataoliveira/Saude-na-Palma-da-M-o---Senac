@@ -99,4 +99,47 @@ const ESQUEMA_RESPOSTA = {
   required: ['especialidades', 'justificativa']
 };
 
-module.exports = { obterProvedor, resumoConfiguracao, PROVEDORES, ESQUEMA_RESPOSTA };
+// Esquema do CHATBOT. É diferente do de análise: aqui a IA devolve uma fala
+// ("mensagem") e dois sinalizadores, não uma lista de especialidades.
+// Sem um esquema próprio, o Gemini tentava encaixar a resposta de conversa no
+// formato de análise e a conversa falhava com 400.
+const ESQUEMA_RESPOSTA_CHAT = {
+  type: 'OBJECT',
+  properties: {
+    mensagem: { type: 'STRING' },
+    pronto: { type: 'BOOLEAN' },
+    urgente: { type: 'BOOLEAN' }
+  },
+  required: ['mensagem', 'pronto', 'urgente']
+};
+
+// Esquema da ENTREVISTA: a conversa precisa responder o questionário.
+// Diferente do chat (uma fala) e da análise (especialidades): aqui a IA devolve
+// as respostas das perguntas de triagem que ela conseguiu deduzir da conversa.
+const ESQUEMA_RESPOSTA_ENTREVISTA = {
+  type: 'OBJECT',
+  properties: {
+    categorias: {
+      type: 'ARRAY',
+      items: { type: 'STRING' }
+    },
+    respostas: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          id_pergunta: { type: 'STRING' },
+          resposta_bool: { type: 'BOOLEAN' },
+          resposta_texto: { type: 'STRING' }
+        },
+        required: ['id_pergunta']
+      }
+    },
+    duracao_dias: { type: 'INTEGER' },
+    intensidade: { type: 'INTEGER' },
+    urgente: { type: 'BOOLEAN' }
+  },
+  required: ['categorias', 'respostas']
+};
+
+module.exports = { obterProvedor, resumoConfiguracao, PROVEDORES, ESQUEMA_RESPOSTA, ESQUEMA_RESPOSTA_CHAT, ESQUEMA_RESPOSTA_ENTREVISTA };
