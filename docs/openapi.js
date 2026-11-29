@@ -608,6 +608,38 @@ module.exports = {
       }
     },
 
+    '/triagem/conversar': {
+      post: operacao({
+        resumo: 'Conversar com a assistente de pré-triagem',
+        descricao: 'Conduz um turno da conversa: recebe o histórico até aqui e devolve a próxima fala da assistente, além de indicar se já há informação suficiente para concluir. Não grava nada no banco; a gravação acontece em /triagem/entrevista.',
+        tag: 'Triagem',
+        papel: 'paciente',
+        body: jsonBody(esquemaObjeto({
+          historico: {
+            type: 'array',
+            minItems: 1,
+            description: 'Mensagens na ordem em que aconteceram. O servidor normaliza a conversa antes de enviar ao provedor de IA.',
+            items: esquemaObjeto({
+              papel: campo('string', 'Quem falou', { enum: ['paciente', 'assistente'] }),
+              texto: campo('string', 'Conteúdo da fala (até 600 caracteres)')
+            }, ['papel', 'texto'])
+          },
+          id_categorias: { type: 'array', description: 'Grupos marcados na tela, se houver.', items: campo('string', 'UUID da categoria', { format: 'uuid' }) }
+        }, ['historico']), {
+          historico: [
+            { papel: 'paciente', texto: 'Estou com dor de cabeça forte.' },
+            { papel: 'assistente', texto: 'Há quantos dias você sente isso?' }
+          ],
+          id_categorias: []
+        }),
+        responses: {
+          200: { description: 'Próxima fala da assistente.' },
+          400: respostaErro('Histórico inválido.', 'Envie ao menos uma mensagem.'),
+          403: respostas.erro403,
+          503: respostaErro('IA indisponível.', 'A assistente virtual não está disponível no momento.')
+        }
+      })
+    },
     '/triagem/analisar': {
       post: operacao({
         resumo: 'Analisar sintomas com IA e recomendar especialidade',
