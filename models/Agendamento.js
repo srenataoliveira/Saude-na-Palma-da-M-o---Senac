@@ -142,6 +142,55 @@ const Agendamento = {
     });
   },
 
+  // Todos os agendamentos do sistema, para o painel do administrador.
+  //
+  // Devolve só o que o painel precisa: data, horário, clínica e status. Não
+  // traz nome, CPF, telefone nem e-mail de paciente — o painel é agregado, e
+  // dado pessoal não tem por que sair do banco para ser somado.
+  async getParaPainel({ inicio, fim } = {}) {
+    const where = {};
+
+    if (inicio) where.data_consulta = { [Op.gte]: inicio };
+    if (fim) {
+      where.data_consulta = where.data_consulta
+        ? { ...where.data_consulta, [Op.lte]: fim }
+        : { [Op.lte]: fim };
+    }
+
+    const agendamentos = await AgendamentoDB.findAll({
+      attributes: [
+        'data_consulta',
+        'horario_inicio',
+        'status',
+        'id_clinica'
+      ],
+      where,
+      include: [
+        {
+          model: Clinica,
+          as: 'clinicaRel',
+          attributes: ['nome'],
+          required: true
+        }
+      ],
+      order: [
+        ['data_consulta', 'ASC'],
+        ['horario_inicio', 'ASC']
+      ]
+    });
+
+    return agendamentos.map((item) => {
+      const dados = item.toJSON();
+
+      return {
+        data_consulta: dados.data_consulta,
+        horario_inicio: dados.horario_inicio,
+        status: dados.status,
+        clinica: dados.clinicaRel.nome
+      };
+    });
+  },
+
   // Agenda do profissional. Mostra só o necessário sobre o paciente:
   // sem CPF, telefone ou e-mail.
   async getByProfissionalId(idProfissional) {
@@ -177,6 +226,10 @@ const Agendamento = {
         paciente: dados.pacienteRel.nome_completo,
         data_nascimento: dados.pacienteRel.data_nascimento,
         clinica: dados.clinicaRel.nome,
+        // Só o aviso de que existe pré-triagem: a agenda mostra um selo sem
+        // precisar de 8 requisições extras. O conteúdo vem sob demanda, em
+        // GET /profissionais/me/agendamentos/:id/triagem.
+        tem_triagem: Boolean(dados.id_triagem),
         data_consulta: dados.data_consulta,
         horario_inicio: dados.horario_inicio,
         horario_fim: dados.horario_fim,

@@ -1,3 +1,18 @@
 node_modules/
 .env
 projeto.txt
+
+# Scripts de apoio usados durante o desenvolvimento (instalador da
+# entrevista, verificadores, reiniciar servidor). Ficam na máquina, não
+# fazem parte do produto.
+back-fake-db.js
+criar-paciente-e-testar.js
+instalar-entrevista.js
+reiniciar-servidor.js
+testar-entrevista.js
+testar-ia.cjs
+testar-ia.js
+testar-servidor-3000.js
+verificar-instalacao.js
+verificar-seed-005.js
+verificar-tudo.js

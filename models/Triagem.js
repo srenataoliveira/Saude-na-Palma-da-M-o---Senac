@@ -217,8 +217,17 @@ const Triagem = {
   // Pré-triagem de uma consulta, para o profissional. A permissão está na
   // própria consulta: só devolve se o agendamento for deste profissional.
   async getPorAgendamentoDoProfissional(idAgendamento, idProfissional) {
+    // O profissional precisa do que o paciente CONTou, não só dos cliques:
+    // o relato em texto livre, a intensidade (0-10) e há quantos dias.
+    // Sem esses três, a pré-triagem chega como um questionário sem contexto.
     const { rows } = await pool.query(`
-      SELECT h.id, c.nome_categoria, h.status_final, h.data_registro
+      SELECT h.id,
+             c.nome_categoria,
+             h.status_final,
+             h.data_registro,
+             h.descricao,
+             h.intensidade,
+             h.duracao_dias
       FROM agendamentos a
       JOIN historico_triagem_paciente h ON h.id = a.id_triagem
       JOIN categorias_sintomas c ON c.id = h.id_categoria_selecionada

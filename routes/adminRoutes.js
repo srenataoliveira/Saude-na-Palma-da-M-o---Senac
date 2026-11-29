@@ -2,6 +2,7 @@ const express = require('express');
 const rateLimit = require('express-rate-limit');
 
 const adminSenhaController = require('../controllers/adminSenhaController');
+const adminPainelController = require('../controllers/adminPainelController');
 const authMiddleware = require('../middleware/authMiddleware');
 
 const { exigirPapel } = authMiddleware;
@@ -20,5 +21,6 @@ const limitarTentativas = rateLimit({
 router.use(authMiddleware, exigirPapel('admin'));
 
 router.post('/senha-temporaria', limitarTentativas, adminSenhaController.redefinirSenha);
+router.get('/painel', adminPainelController.obterPainel);
 
 module.exports = router;
