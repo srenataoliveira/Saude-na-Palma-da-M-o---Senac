@@ -1,3 +1,42 @@
+// Diz quais especialidades têm pelo menos um profissional ativo com janela de
+// disponibilidade cadastrada.
+//
+// Por que isso existe: na aula o professor sugeriu passar a disponibilidade
+// dos médicos como contexto para a IA ("especialidades dos médicos,
+// disponibilidade deles"). Faz sentido clínico e prático: sugerir uma
+// especialidade que ninguém atende na clínica manda o paciente para um beco
+// sem saída no agendamento.
+//
+// Não é obrigatório: se os models falharem (banco diferente, migração
+// pendente), devolvemos tudo como "sem agenda" em vez de derrubar a triagem.
+async function marcarEspecialidadesComAgenda(especialidades) {
+  try {
+    const [profissionais, disponibilidades] = await Promise.all([
+      Profissional.getPublicos(),
+      Disponibilidade.getAll()
+    ]);
+
+    const profissionaisComAgenda = new Set(
+      disponibilidades.map((d) => String(d.id_profissional))
+    );
+
+    const especialidadesComAgenda = new Set(
+      profissionais
+        .filter((p) => profissionaisComAgenda.has(String(p.id)))
+        .map((p) => String(p.id_especialidade))
+        .filter(Boolean)
+    );
+
+    return (especialidades || []).map((e) => ({
+      ...e,
+      temAgenda: especialidadesComAgenda.has(String(e.id))
+    }));
+  } catch (erro) {
+    console.warn('Não foi possível ler a disponibilidade dos profissionais:', erro.message);
+    return (especialidades || []).map((e) => ({ ...e, temAgenda: false }));
+  }
+}
+
 // POST /triagem/analisar
 //
 // Recebe o que o paciente relatou (texto livre + sintomas + intensidade +
@@ -7,6 +46,8 @@
 // fala com a IA. A chave da IA nunca sai do servidor.
 
 const Especialidade = require('../models/Especialidade');
+const Profissional = require('../models/Profissional');
+const Disponibilidade = require('../models/Disponibilidade');
 const Triagem = require('../models/Triagem');
 const { UUID_REGEX } = require('../utils/validacao');
 const { classificarTriagem } = require('../services/classificacaoTriagem');
@@ -103,12 +144,15 @@ function recomendacaoPorRegras(categorias, perguntas, respostas, especialidades)
     if (!nomeSugerido) continue;
 
     const alvo = normalizarNome(nomeSugerido);
-    const achada = (especialidades || []).find(
+    const candidatas = (especialidades || []).filter(
       (e) => normalizarNome(e.nome) === alvo
     );
 
-    if (achada) {
-      encontrada = achada;
+    if (candidatas.length > 0) {
+      // Mesma preferência do prompt: quem tem agenda primeiro, para o fallback
+      // não contradizer a IA.
+      encontrada =
+        candidatas.find((e) => e.temAgenda !== false) || candidatas[0];
       break;
     }
   }
@@ -208,7 +252,11 @@ async function analisar(req, res) {
       }
     }
 
-    const especialidades = await Especialidade.getAtivas();
+    const especialidadesBase = await Especialidade.getAtivas();
+
+    // Cada especialidade leva junto se tem médico com agenda. Vai no prompt
+    // (a IA prefere quem tem horário) e no fallback por regras.
+    const especialidades = await marcarEspecialidadesComAgenda(especialidadesBase);
 
     // 1ª tentativa: IA. Se voltar null, cai para as regras.
     let resultado = await analisarSintomas({

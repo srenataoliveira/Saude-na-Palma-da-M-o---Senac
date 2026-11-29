@@ -65,7 +65,13 @@ function montarSintomas(respostas, perguntas) {
 
 function montarPrompt({ categoria, categorias, sintomas, descricao, intensidade, duracaoDias, especialidades }) {
   const lista = especialidades
-    .map((e) => `- ${e.nome} (id: ${e.id})`)
+    .map((e) => {
+      // A marca de agenda vem do controller. Especialidade sem marca (ou sem
+      // a informação) é tratada como "tem agenda", para não penalizar quem
+      // chamar a função sem passar o campo.
+      const semAgenda = e.temAgenda === false;
+      return `- ${e.nome} (id: ${e.id})${semAgenda ? ' — sem horário livre no momento' : ' — com agenda'}`;
+    })
     .join('\n');
 
   const linhas = [];
@@ -79,6 +85,7 @@ function montarPrompt({ categoria, categorias, sintomas, descricao, intensidade,
   linhas.push('3. Nunca invente especialidade que não esteja na lista.');
   linhas.push('4. Não dê diagnóstico, não cite doenças e não prescreva nada.');
   linhas.push('5. Responda SOMENTE com JSON válido, sem texto antes ou depois.');
+  linhas.push('6. Prefira especialidades marcadas "com agenda" — são as que têm horário livre para o paciente. Só sugira uma "sem horário livre" se for a única opção clinicamente adequada, e diga isso na justificativa.');
   linhas.push('');
   linhas.push('ESPECIALIDADES DISPONÍVEIS:');
   linhas.push(lista);
