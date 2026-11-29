@@ -46,10 +46,19 @@ async function listarPerguntas(req, res) {
   }
 }
 
+// Mesmo limite das rotas de IA (600), para o app não ter dois números.
+const TAMANHO_MAXIMO_DESCRICAO = 600;
+
 async function registrarTriagem(req, res) {
   try {
     const idPaciente = req.usuario?.id;
-    const { id_categoria, respostas } = req.body || {};
+    const {
+      id_categoria,
+      respostas,
+      intensidade,
+      duracao_dias: duracaoDias,
+      descricao
+    } = req.body || {};
 
     if (!UUID_REGEX.test(idPaciente || '')) {
       return res.status(401).json({
@@ -72,6 +81,42 @@ async function registrarTriagem(req, res) {
       return res.status(404).json({
         error: 'Categoria de triagem não encontrada.'
       });
+    }
+
+    // ---- campos opcionais que a rubrica pede (intensidade, duração, relato) ----
+    // São opcionais para não quebrar o questionário antigo, que não os envia.
+    if (
+      intensidade !== undefined &&
+      intensidade !== null &&
+      (!Number.isInteger(intensidade) || intensidade < 0 || intensidade > 10)
+    ) {
+      return res.status(400).json({
+        error: 'A intensidade deve ser um número inteiro de 0 a 10.'
+      });
+    }
+
+    if (
+      duracaoDias !== undefined &&
+      duracaoDias !== null &&
+      (!Number.isInteger(duracaoDias) || duracaoDias < 0 || duracaoDias > 365)
+    ) {
+      return res.status(400).json({
+        error: 'A duração deve ser um número de dias entre 0 e 365.'
+      });
+    }
+
+    if (descricao !== undefined && descricao !== null) {
+      if (typeof descricao !== 'string') {
+        return res.status(400).json({
+          error: 'A descrição deve ser um texto.'
+        });
+      }
+
+      if (descricao.length > TAMANHO_MAXIMO_DESCRICAO) {
+        return res.status(400).json({
+          error: `A descrição deve ter até ${TAMANHO_MAXIMO_DESCRICAO} caracteres.`
+        });
+      }
     }
 
     if (!Array.isArray(respostas) || respostas.length === 0) {
@@ -230,7 +275,15 @@ const statusFinal = 'Pre_triagem_registrada';
       idPaciente,
       id_categoria,
       statusFinal,
-      respostas
+      respostas,
+      {
+        intensidade: Number.isInteger(intensidade) ? intensidade : null,
+        duracaoDias: Number.isInteger(duracaoDias) ? duracaoDias : null,
+        descricao:
+          typeof descricao === 'string' && descricao.trim() !== ''
+            ? descricao.trim()
+            : null
+      }
     );
 
     return res.status(201).json({

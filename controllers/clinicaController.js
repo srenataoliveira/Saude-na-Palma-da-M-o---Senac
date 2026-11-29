@@ -1,5 +1,6 @@
 const Clinica = require('../models/Clinica');
 const { normalizarEmail, somenteDigitos } = require('../utils/validacao');
+const { termoDeBusca } = require('../utils/filtros');
 
 function lerDados(body) {
   const nome = String(body?.nome ?? '').trim();
@@ -47,6 +48,12 @@ function tratarErro(error, res, mensagemPadrao) {
 const clinicaController = {
   async getAll(req, res) {
     try {
+      const busca = termoDeBusca(req.query.nome);
+
+      if (busca) {
+        return res.status(200).json(await Clinica.buscarPublicas(busca));
+      }
+
       const clinicas =
         req.usuario.role === 'admin'
           ? await Clinica.getAll()

@@ -245,7 +245,92 @@ const Agendamento = {
     });
   },
 
-  async create(agendamento) {
+  // `opcoes.transacao` permite criar o agendamento dentro de uma transação
+  // já aberta pelo controller (ver `reservarHorario` abaixo).
+  // Reagendamento com a mesma garantia do agendamento novo: a checagem de
+  // conflito e a gravação acontecem dentro da mesma transação, com trava por
+  // profissional + data.
+  //
+  // `idIgnorado` é o id da própria consulta — sem ele, ela colidiria consigo
+  // mesma ao trocar apenas o horário dentro da mesma janela.
+  async reagendar(dados, idIgnorado) {
+    const transacao = await sequelize.transaction();
+
+    let transacaoAberta = true;
+
+    try {
+      await sequelize.query(
+        `SELECT pg_advisory_xact_lock(
+           hashtext($1 || ':' || $2)::bigint
+         )`,
+        {
+          bind: [String(dados.id_profissional), dados.data_consulta],
+          transaction: transacao
+        }
+      );
+
+      const condicao = condicaoConflito(
+        dados.id_profissional,
+        dados.data_consulta,
+        dados.horario_inicio,
+        dados.horario_fim
+      );
+
+      if (idIgnorado) {
+        condicao.id = { [Op.ne]: idIgnorado };
+      }
+
+      const conflito = await AgendamentoDB.findOne({
+        attributes: ['id'],
+        where: condicao,
+        transaction: transacao
+      });
+
+      if (conflito) {
+        await transacao.rollback();
+        transacaoAberta = false;
+
+        return { conflito: true };
+      }
+
+      const registro = await AgendamentoDB.findByPk(dados.id, {
+        transaction: transacao
+      });
+
+      if (!registro) {
+        await transacao.rollback();
+        transacaoAberta = false;
+
+        return { naoEncontrado: true };
+      }
+
+      await registro.update(
+        {
+          data_consulta: dados.data_consulta,
+          horario_inicio: dados.horario_inicio,
+          horario_fim: dados.horario_fim
+        },
+        { transaction: transacao }
+      );
+
+      await transacao.commit();
+      transacaoAberta = false;
+
+      return { agendamento: registro.toJSON() };
+    } catch (erro) {
+      if (transacaoAberta) {
+        try {
+          await transacao.rollback();
+        } catch (erroRollback) {
+          console.error('Erro ao desfazer transação do reagendamento.');
+        }
+      }
+
+      throw erro;
+    }
+  },
+
+  async create(agendamento, opcoes = {}) {
     const camposPermitidos = [
       'id_paciente',
       'id_profissional',
@@ -265,9 +350,102 @@ const Agendamento = {
       }
     }
 
-    const novoAgendamento = await AgendamentoDB.create(dados);
+    const novoAgendamento = await AgendamentoDB.create(dados, {
+      transaction: opcoes.transacao
+    });
 
     return novoAgendamento.toJSON();
+  },
+
+  // Reserva de horário atômica.
+  //
+  // O problema que isto resolve: entre "perguntar se o horário está livre" e
+  // "gravar o agendamento" existe uma janela de milissegundos. Dois pacientes
+  // clicando juntos passavam os dois pela verificação e o segundo gravava em
+  // cima do primeiro.
+  //
+  // Aqui a checagem e a gravação acontecem na MESMA transação. O
+  // `pg_advisory_xact_lock` trava apenas aquele profissional naquele dia — não
+  // a tabela inteira — e é liberado sozinho no COMMIT ou no ROLLBACK. Duas
+  // requisições simultâneas passam a rodar em fila.
+  //
+  // Além disso, se a migração 002 estiver aplicada, o banco também recusa a
+  // sobreposição pela constraint `agendamentos_sem_conflito`. Cinto e
+  // suspensório: uma trava na aplicação, outra no banco.
+  async reservarHorario(agendamento) {
+    const transacao = await sequelize.transaction();
+
+    let transacaoAberta = true;
+
+    try {
+      // Trava por (profissional, data). Hash de 64 bits, negativo para não
+      // colidir com os ids numéricos usados pelo pg_advisory_lock.
+      await sequelize.query(
+        `SELECT pg_advisory_xact_lock(
+           hashtext($1 || ':' || $2)::bigint
+         )`,
+        {
+          bind: [String(agendamento.id_profissional), agendamento.data_consulta],
+          transaction: transacao
+        }
+      );
+
+      const conflito = await AgendamentoDB.findOne({
+        attributes: ['id'],
+        where: condicaoConflito(
+          agendamento.id_profissional,
+          agendamento.data_consulta,
+          agendamento.horario_inicio,
+          agendamento.horario_fim
+        ),
+        transaction: transacao
+      });
+
+      if (conflito) {
+        await transacao.rollback();
+        transacaoAberta = false;
+
+        return { conflito: true };
+      }
+
+      const camposPermitidos = [
+        'id_paciente',
+        'id_profissional',
+        'id_clinica',
+        'id_triagem',
+        'data_consulta',
+        'horario_inicio',
+        'horario_fim',
+        'status'
+      ];
+
+      const dados = {};
+
+      for (const campo of camposPermitidos) {
+        if (agendamento[campo] !== undefined) {
+          dados[campo] = agendamento[campo];
+        }
+      }
+
+      const criado = await AgendamentoDB.create(dados, {
+        transaction: transacao
+      });
+
+      await transacao.commit();
+      transacaoAberta = false;
+
+      return { agendamento: criado.toJSON() };
+    } catch (erro) {
+      if (transacaoAberta) {
+        try {
+          await transacao.rollback();
+        } catch (erroRollback) {
+          console.error('Erro ao desfazer transação do agendamento.');
+        }
+      }
+
+      throw erro;
+    }
   },
 
   // Depois de criado, só o status muda (cancelar, concluir).

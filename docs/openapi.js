@@ -297,11 +297,16 @@ module.exports = {
     },
     '/profissionais': {
       get: operacao({
-        resumo: 'Listar profissionais',
-        descricao: 'Lista profissionais; pacientes e profissionais recebem dados públicos e administradores recebem visão completa sem senha.',
+        resumo: 'Listar profissionais, com filtro e busca',
+        descricao: 'Lista profissionais; pacientes e profissionais recebem dados públicos e administradores recebem visão completa sem senha. Aceita filtro por especialidade e por clínica e busca por nome. O filtro por especialidade é o que sustenta o botão "ver profissionais desta especialidade" na tela de resultado da triagem.',
         tag: 'Profissionais',
         papel: 'qualquer usuário autenticado; visão completa para admin',
-        responses: { 200: { description: 'Lista de profissionais.' } }
+        parameters: [
+          { name: 'especialidade', in: 'query', required: false, description: 'UUID da especialidade. Devolve apenas os profissionais dela.', schema: { type: 'string', format: 'uuid' }, example: 'a9428888-122b-4f58-9a7b-7f8c2f3a1b10' },
+          { name: 'clinica', in: 'query', required: false, description: 'UUID da clínica.', schema: { type: 'string', format: 'uuid' }, example: 'b9428888-122b-4f58-9a7b-7f8c2f3a1b10' },
+          { name: 'nome', in: 'query', required: false, description: 'Trecho do nome, sem diferenciar maiúsculas de minúsculas.', schema: { type: 'string', maxLength: 100 }, example: 'mendes' }
+        ],
+        responses: { 200: { description: 'Lista de profissionais.' }, 400: respostaErro('Identificador de filtro inválido.', 'Especialidade inválida') }
       }),
       post: operacao({
         resumo: 'Cadastrar profissional',
@@ -722,14 +727,20 @@ module.exports = {
     '/triagem': {
       post: operacao({
         resumo: 'Registrar pré-triagem',
-        descricao: 'Registra todas as respostas da categoria selecionada para o paciente autenticado e retorna uma classificação orientativa. Não é diagnóstico nem substitui avaliação profissional.',
+        descricao: 'Registra todas as respostas da categoria selecionada para o paciente autenticado e retorna uma classificação orientativa. Aceita, opcionalmente, intensidade (0-10), duração em dias e o relato em texto livre — os mesmos campos que a rota de conversa produz. Não é diagnóstico nem substitui avaliação profissional.',
         tag: 'Triagem',
         papel: 'paciente',
         body: jsonBody(esquemaObjeto({
           id_categoria: campo('string', 'UUID da categoria selecionada', { format: 'uuid' }),
+          intensidade: campo('integer', 'Intensidade do sintoma de 0 a 10. Opcional.', { minimum: 0, maximum: 10, nullable: true }),
+          duracao_dias: campo('integer', 'Há quantos dias o sintoma começou. Opcional.', { minimum: 0, maximum: 365, nullable: true }),
+          descricao: campo('string', 'Relato do paciente com as próprias palavras. Opcional.', { maxLength: 600 }),
           respostas: { type: 'array', minItems: 1, description: 'Uma resposta por pergunta da categoria.', items: { $ref: '#/components/schemas/RespostaTriagem' } }
         }, ['id_categoria', 'respostas']), {
           id_categoria: 'c9428888-122b-4f58-9a7b-7f8c2f3a1b10',
+          intensidade: 7,
+          duracao_dias: 4,
+          descricao: 'Tosse seca e febre alta há quatro dias.',
           respostas: [
             { id_pergunta: 'd9428888-122b-4f58-9a7b-7f8c2f3a1b10', resposta_bool: true },
             { id_pergunta: 'e9428888-122b-4f58-9a7b-7f8c2f3a1b10', resposta_texto: 'Sintomas iniciados há dois dias.' }
@@ -814,6 +825,31 @@ module.exports = {
           403: respostas.erro403,
           404: respostaErro('Agendamento não encontrado.', 'Agendamento não encontrado'),
           409: respostaErro('Somente agendamentos ativos podem ser cancelados.', 'Só é possível cancelar consultas agendadas')
+        }
+      })
+    },
+    '/agendamentos/{id}/reagendar': {
+      patch: operacao({
+        resumo: 'Reagendar consulta',
+        descricao: 'Troca a data e o horário de uma consulta já marcada do paciente autenticado. O novo horário precisa estar na disponibilidade do profissional e não pode colidir com outra consulta. A checagem de conflito e a gravação acontecem na mesma transação, com trava por profissional e data — dois pedidos simultâneos para o mesmo horário resultam em um sucesso e um 409.',
+        tag: 'Agendamentos',
+        papel: 'paciente',
+        parameters: [parametroId()],
+        body: jsonBody(esquemaObjeto({
+          data_consulta: campo('string', 'Nova data da consulta', { format: 'date' }),
+          horario_inicio: campo('string', 'Novo horário de início (HH:MM)'),
+          horario_fim: campo('string', 'Novo horário de fim (HH:MM)')
+        }, ['data_consulta', 'horario_inicio', 'horario_fim']), {
+          data_consulta: '2026-12-18',
+          horario_inicio: '11:00',
+          horario_fim: '11:30'
+        }),
+        responses: {
+          200: { description: 'Agendamento com a data e o horário novos.', content: { 'application/json': { example: { id: 'a9428888-122b-4f58-9a7b-7f8c2f3a1b10', data_consulta: '2026-12-18', horario_inicio: '11:00', horario_fim: '11:30', status: 'Agendado' } } } },
+          400: respostaErro('Data inválida, horário fora da agenda do profissional, horário no passado ou igual ao atual.', 'Este horário não está na agenda do profissional'),
+          403: respostas.erro403,
+          404: respostaErro('Agendamento não encontrado ou de outro paciente.', 'Agendamento não encontrado'),
+          409: respostaErro('Consulta cancelada ou horário já ocupado.', 'Já existe um agendamento para este profissional neste horário')
         }
       })
     },

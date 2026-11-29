@@ -1,9 +1,22 @@
-const { DataTypes, Model } = require('sequelize');
+const { DataTypes, Model, Op } = require('sequelize');
 const sequelize = require('../sequelize');
 
 class Especialidade extends Model {
   static async getAll() {
     const especialidades = await Especialidade.findAll({
+      order: [['nome', 'ASC']]
+    });
+
+    return especialidades.map((especialidade) => especialidade.toJSON());
+  }
+
+  // Busca pública por nome da especialidade (contém, sem diferenciar maiúscula).
+  static async buscarAtivas(termo) {
+    const especialidades = await Especialidade.findAll({
+      where: {
+        status: true,
+        nome: { [Op.iLike]: `%${termo}%` }
+      },
       order: [['nome', 'ASC']]
     });
 

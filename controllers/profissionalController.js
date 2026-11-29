@@ -1,7 +1,15 @@
 const bcrypt = require('bcrypt');
 
 const Profissional = require('../models/Profissional');
-const { normalizarEmail, somenteDigitos } = require('../utils/validacao');
+const {
+  normalizarEmail,
+  somenteDigitos,
+  UUID_REGEX
+} = require('../utils/validacao');
+const {
+  termoDeBusca,
+  filtroEspecialidade
+} = require('../utils/filtros');
 
 function tratarErro(error, res, mensagemPadrao) {
   if (error.name === 'SequelizeUniqueConstraintError') {
@@ -25,12 +33,44 @@ function tratarErro(error, res, mensagemPadrao) {
 
 async function listarProfissionais(req, res) {
   try {
-    const profissionais =
-      req.usuario.role === 'admin'
-        ? await Profissional.getAll()
-        : await Profissional.getPublicos();
+    const ehAdmin = req.usuario.role === 'admin';
 
-    res.json(profissionais);
+    // Filtros: ?especialidade=<id>  ?clinica=<id>  ?nome=<texto>
+    const idEspecialidade = filtroEspecialidade(req.query.especialidade);
+    const idClinica = filtroEspecialidade(req.query.clinica);
+    const busca = termoDeBusca(req.query.nome);
+
+    if (idEspecialidade && !UUID_REGEX.test(idEspecialidade)) {
+      return res.status(400).json({ error: 'Especialidade inválida' });
+    }
+
+    if (idClinica && !UUID_REGEX.test(idClinica)) {
+      return res.status(400).json({ error: 'Clínica inválida' });
+    }
+
+    // O administrador continua vendo a lista completa, sem filtro de status;
+    // o paciente só vê quem está ativo.
+    if (ehAdmin && !idEspecialidade && !idClinica && !busca) {
+      return res.json(await Profissional.getAll());
+    }
+
+    const profissionais = busca
+      ? await Profissional.buscarPublicos(busca)
+      : await Profissional.getPublicos({
+          idEspecialidade,
+          idClinica
+        });
+
+    // Quando a busca vem junto com o filtro, recorta aqui: são poucos registros
+    // e evita mais uma consulta.
+    const filtrados = profissionais.filter(
+      (profissional) =>
+        (!idEspecialidade ||
+          profissional.id_especialidade === idEspecialidade) &&
+        (!idClinica || profissional.id_clinica === idClinica)
+    );
+
+    return res.json(filtrados);
   } catch (error) {
     tratarErro(error, res, 'Erro ao listar profissionais');
   }

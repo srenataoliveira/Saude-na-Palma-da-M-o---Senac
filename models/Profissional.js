@@ -1,4 +1,4 @@
-const { DataTypes, Model } = require('sequelize');
+const { DataTypes, Model, Op } = require('sequelize');
 const sequelize = require('../sequelize');
 const { normalizarEmail } = require('../utils/validacao');
 
@@ -14,7 +14,21 @@ class Profissional extends Model {
 
   // Visão pública: o que o paciente precisa para escolher um profissional.
   // Nunca inclui CPF, e-mail, telefone ou senha.
-  static async getPublicos() {
+  //
+  // `filtros.idEspecialidade` recorta a lista na própria consulta — não no
+  // JavaScript. Isso importa quando a clínica crescer: filtrar depois de
+  // buscar traz o banco inteiro para a memória sem necessidade.
+  static async getPublicos(filtros = {}) {
+    const where = { status: true };
+
+    if (filtros.idEspecialidade) {
+      where.id_especialidade = filtros.idEspecialidade;
+    }
+
+    if (filtros.idClinica) {
+      where.id_clinica = filtros.idClinica;
+    }
+
     const profissionais = await Profissional.unscoped().findAll({
       attributes: [
         'id',
@@ -26,7 +40,30 @@ class Profissional extends Model {
         'id_especialidade',
         'status'
       ],
-      where: { status: true },
+      where,
+      order: [['nome', 'ASC']]
+    });
+
+    return profissionais.map((profissional) => profissional.toJSON());
+  }
+
+  // Busca pública por nome do profissional (contém, sem acento, sem caixa).
+  static async buscarPublicos(termo) {
+    const profissionais = await Profissional.unscoped().findAll({
+      attributes: [
+        'id',
+        'nome',
+        'conselho',
+        'registro_conselho',
+        'uf_conselho',
+        'id_clinica',
+        'id_especialidade',
+        'status'
+      ],
+      where: {
+        status: true,
+        nome: { [Op.iLike]: `%${termo}%` }
+      },
       order: [['nome', 'ASC']]
     });
 

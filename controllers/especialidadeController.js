@@ -1,4 +1,5 @@
 const Especialidade = require('../models/Especialidade');
+const { termoDeBusca } = require('../utils/filtros');
 
 function tratarErro(error, res, mensagemPadrao) {
   if (error.name === 'SequelizeUniqueConstraintError') {
@@ -37,6 +38,12 @@ function lerDados(body) {
 const especialidadeController = {
   async getAll(req, res) {
     try {
+      const busca = termoDeBusca(req.query.nome);
+
+      if (busca) {
+        return res.status(200).json(await Especialidade.buscarAtivas(busca));
+      }
+
       const especialidades =
         req.usuario.role === 'admin'
           ? await Especialidade.getAll()

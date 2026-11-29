@@ -21,5 +21,6 @@ router.get('/', agendamentoController.listarAgendamentos);
 router.get('/:id', agendamentoController.buscarAgendamento);
 router.post('/', agendamentoController.criarAgendamento);
 router.patch('/:id/cancelar', agendamentoController.cancelarAgendamento);
+router.patch('/:id/reagendar', agendamentoController.reagendarAgendamento);
 
 module.exports = router;
