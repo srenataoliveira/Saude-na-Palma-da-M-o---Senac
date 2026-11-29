@@ -176,6 +176,7 @@ Todas as rotas usam o prefixo indicado na coluna **Rota**. Salvo as rotas de aut
 | Agendamentos | `GET /agendamentos`, `GET /agendamentos/:id` | Paciente; próprios agendamentos |
 | Agendamentos | `POST /agendamentos` | Paciente |
 | Agendamentos | `PATCH /agendamentos/:id/cancelar` | Paciente; próprio agendamento |
+| Agendamentos | `PATCH /agendamentos/:id/reagendar` | Paciente; recusa horário já ocupado do mesmo profissional |
 | Administração | `POST /admin/senha-temporaria` | Admin; redefine senha de paciente ou profissional |
 
 ### Fluxo de pré-triagem e agendamento
@@ -190,6 +191,25 @@ Todas as rotas usam o prefixo indicado na coluna **Rota**. Salvo as rotas de aut
 ### Senhas temporárias
 
 O endpoint administrativo `POST /admin/senha-temporaria` recebe o e-mail de paciente ou profissional e retorna uma senha temporária uma única vez na resposta. A entrega é feita manualmente pelo administrador; não há envio automático por e-mail. Trate a resposta como segredo: entregue-a por um canal apropriado e não a salve em logs, tickets ou capturas de tela.
+
+## Serviço de IA
+
+A pré-triagem pode acontecer em dois formatos: questionário por categoria e
+**conversa com a assistente**. A conversa é conduzida por um modelo de
+linguagem e a sugestão de especialidade é conferida no backend antes de chegar
+ao paciente.
+
+- **Onde fica:** `services/iaService.js` — dentro desta API, sem serviço à parte.
+- **Provedor:** Gemini por padrão. Groq e OpenAI são suportados pela mesma
+  interface, escolhidos por configuração.
+- **Configuração:** `GEMINI_API_KEY` (ou `IA_API_KEY`) no `.env`. Sem a chave, a
+  pré-triagem continua funcionando pelo caminho de regras.
+- **Divisão de responsabilidade:** o modelo sugere a especialidade e a
+  justificativa; o backend valida a lista de especialidades, calcula horários e
+  impede conflito de agenda. **O modelo nunca escreve no banco.**
+- **Resiliência:** toda resposta carrega o campo `origem` (`ia` ou `regras`).
+  Se o provedor falhar ou demorar, o fluxo cai no classificador por regras e a
+  tela não muda.
 
 ## Segurança e limites
 
