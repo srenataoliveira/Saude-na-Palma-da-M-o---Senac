@@ -48,6 +48,16 @@ before(async () => {
       const papeis = (dados?.contents || []).map((c) => c.role);
 
       if (modo === 'validar-turnos') {
+        // O Gemini REAL devolve 400 quando a conversa termina com fala do
+        // modelo: foi o erro que quebrou a triagem ("Requests ending with a
+        // model turn are not supported.").
+        if (papeis.length > 0 && papeis[papeis.length - 1] === 'model') {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({
+            error: { code: 400, message: 'Requests ending with a model turn are not supported.', status: 'INVALID_ARGUMENT' }
+          }));
+        }
+
         const repetido = papeis.some((p, i) => i > 0 && p === papeis[i - 1]);
 
         if (repetido) {
@@ -226,8 +236,41 @@ test('normalizarConversa junta duas falas seguidas do mesmo papel', () => {
     { papel: 'assistente', texto: 'Há quantos dias?' }
   ]);
 
-  assert.strictEqual(saida.length, 2);
-  assert.strictEqual(saida[0].texto, 'Oi. Dor de cabeça.');
+  // As duas falas do paciente viram uma só, e a fala da assistente não
+  // fecha a conversa: o Gemini recusa terminar com o modelo. Ela vira
+  // contexto dentro da própria fala do paciente.
+  assert.strictEqual(saida.length, 1);
+  assert.strictEqual(saida[0].papel, 'paciente');
+  assert.ok(saida[0].texto.startsWith('Oi. Dor de cabeça.'));
+  assert.ok(saida[0].texto.includes('Há quantos dias?'));
+});
+
+test('normalizarConversa termina no paciente quando a conversa fecha na assistente', () => {
+  const ia = carregarServico();
+  const saida = ia.normalizarConversa([
+    { papel: 'paciente', texto: 'Dor de cabeça.' },
+    { papel: 'assistente', texto: 'Há quantos dias?' },
+    { papel: 'paciente', texto: 'Três dias.' },
+    { papel: 'assistente', texto: 'Obrigada. Já tenho o que preciso.' }
+  ]);
+
+  const papeis = saida.map((m) => m.papel);
+
+  assert.strictEqual(papeis[0], 'user'.replace('user', 'paciente'), 'começa no paciente');
+  assert.strictEqual(papeis[papeis.length - 1], 'paciente', 'termina no paciente');
+  assert.ok(
+    papeis.every((p, i) => i === 0 || p !== papeis[i - 1]),
+    `turnos precisam alternar, recebido: ${papeis.join(',')}`
+  );
+  // A fala da IA não é jogada fora: entra como contexto da última do paciente.
+  assert.ok(saida[saida.length - 1].texto.includes('Já tenho o que preciso'));
+});
+
+test('normalizarConversa devolve vazio quando só existe a saudação da assistente', () => {
+  const ia = carregarServico();
+  const saida = ia.normalizarConversa([{ papel: 'assistente', texto: 'Olá!' }]);
+
+  assert.strictEqual(saida.length, 0);
 });
 
 test('provedor fora do ar devolve null (a tela mostra a mensagem de indisponível)', async () => {
